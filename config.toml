@@ -1,0 +1,30 @@
+# SMS Gateway API 配置文件
+# ======================
+# 修改这里的配置项，重启服务即可生效
+# 支持的串口格式: COM3, COM4, /dev/ttyUSB0, /dev/ttyS1 等
+
+[serial]
+# 串口号（必填，根据你的实际端口修改）
+port = "COM3"
+# 波特率（常见值: 9600, 19200, 38400, 57600, 115200）
+baud_rate = 115200
+# 串口读取超时（秒）
+timeout = 3
+
+[server]
+# API 服务监听地址
+host = "0.0.0.0"
+# API 服务监听端口
+port = 8000
+
+[sms]
+# AT指令等待时间（秒）
+cmd_wait = 1.0
+# 发送短信后等待响应时间（秒）
+send_wait = 5.0
+# 短信内容最大长度
+max_content_length = 500
+# 批量发送单次最大条数
+max_batch_size = 50
+# 批量发送间隔时间（秒）
+batch_interval = 1.0
