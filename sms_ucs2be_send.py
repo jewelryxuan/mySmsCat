@@ -15,8 +15,8 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='repla
 
 COM_PORT = 'COM3'
 BAUD_RATE = 115200
-PHONE = '13989467497'
-SMS_TEXT = '你好！祝你今天工作顺利，生活愉快！'
+PHONE = '17826879931'
+SMS_TEXT = '狐狸见满架熟葡萄却够不着，跳得气喘还是摘不到。悻悻走开说：肯定是酸的！人常这样：得不到就贬低它。智者会坦然接受，然后去找自己能得到的。'
 
 def wait_for_prompt(ser, timeout=10):
     """等待 > 提示符"""

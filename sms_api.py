@@ -1,15 +1,22 @@
 """
-M100M-B2 / Y410E 4G模组 短信猫 RESTful API 服务
-===============================================
+M100M-B2 / Y410E 4G模组 短信猫 RESTful API 服务 v2.0
+=====================================================
+验证通过的发送方案: Text模式 + IRA字符集 + UCS-2 BigEndian编码
+
 启动方式: python sms_api.py
 访问地址: http://localhost:8000
-API文档: http://localhost:8000/docs (自动生成的Swagger UI)
-配置文件: config.toml（与脚本同目录）
+API文档: http://localhost:8000/docs (Swagger UI)
+配置文件: config.toml
 
-POST /api/sms/send  发送短信
-请求体: {"Mobile": "13800138000", "Content": "你好，测试短信！"}
-
-配置优先级: 环境变量 > 配置文件 > 默认值
+=== 接口列表 ===
+POST   /api/sms/send          发送短信（中文/英文自动识别）
+POST   /api/sms/batch         批量发送短信
+GET    /api/sms/list          获取已存储短信列表
+GET    /api/sms/read/{index}  读取指定序号的短信
+DELETE /api/sms/delete/{index} 删除指定序号短信
+DELETE /api/sms/delete/all     清空所有已读短信
+GET    /api/status            模组状态检查（SIM/网络/信号）
+GET    /                    根路径信息
 """
 
 import serial
@@ -19,6 +26,7 @@ import io
 import sys
 import os
 from pathlib import Path
+from binascii import unhexlify
 try:
     import tomllib
 except ImportError:
@@ -28,123 +36,99 @@ except ImportError:
         tomllib = None
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Optional, List
 from enum import Enum
 
-# 修复Windows控制台编码
-sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
 
 
 # ====== 配置加载 ======
+
 def load_config() -> dict:
-    """
-    加载配置，优先级：环境变量 > config.toml > 默认值
-    支持通过环境变量覆盖：
-      SMS_COM_PORT, SMS_BAUD_RATE, SMS_SERVER_HOST, SMS_SERVER_PORT 等
-    """
-    # 默认值
     defaults = {
-        "serial": {
-            "port": "COM3",
-            "baud_rate": 115200,
-            "timeout": 3,
-        },
-        "server": {
-            "host": "0.0.0.0",
-            "port": 8000,
-        },
+        "serial": {"port": "COM3", "baud_rate": 115200, "timeout": 5},
+        "server": {"host": "0.0.0.0", "port": 8000},
         "sms": {
             "cmd_wait": 1.0,
-            "send_wait": 5.0,
+            "send_wait": 6.0,
+            "prompt_wait": 10.0,
             "max_content_length": 500,
+            "max_chinese_chars": 70,
             "max_batch_size": 50,
             "batch_interval": 1.0,
         }
     }
-
-    # 查找配置文件（脚本同目录下的 config.toml）
     config_path = Path(__file__).parent / "config.toml"
     config_from_file = {}
-
     if config_path.exists() and tomllib is not None:
         try:
-            with open(config_path, "rb") as f:
+            with open(config_path, 'rb') as f:
                 config_from_file = tomllib.load(f)
-            print(f"[CONFIG] 已加载配置文件: {config_path}")
         except Exception as e:
-            print(f"[WARN] 配置文件读取失败: {e}，使用默认值")
-    elif not tomllib and config_path.exists():
-        print("[WARN] 需要安装 tomllib/toml 库来支持配置文件: pip install tomli-w")
+            print(f"[WARN] config.toml read failed: {e}")
     elif not config_path.exists():
-        print(f"[INFO] 未找到配置文件: {config_path}，使用默认值")
+        print(f'[INFO] No config.toml at {config_path}, using defaults')
 
-    # 深度合并：defaults <- file <- env
     def deep_merge(base, override):
         result = base.copy()
-        for key, value in override.items():
-            if key in result and isinstance(result[key], dict) and isinstance(value, dict):
-                result[key] = deep_merge(result[key], value)
+        for k, v in override.items():
+            if k in result and isinstance(result[k], dict) and isinstance(v, dict):
+                result[k] = deep_merge(result[k], v)
             else:
-                result[key] = value
+                result[k] = v
         return result
 
     merged = deep_merge(defaults, config_from_file)
 
-    # 环境变量覆盖（最高优先级）
-    env_mappings = {
+    env_map = {
         "SMS_COM_PORT": ("serial", "port"),
         "SMS_BAUD_RATE": ("serial", "baud_rate"),
-        "SMS_SERIAL_TIMEOUT": ("serial", "timeout"),
         "SMS_SERVER_HOST": ("server", "host"),
         "SMS_SERVER_PORT": ("server", "port"),
-        "SMS_CMD_WAIT": ("sms", "cmd_wait"),
-        "SMS_SEND_WAIT": ("sms", "send_wait"),
-        "SMS_MAX_CONTENT_LENGTH": ("sms", "max_content_length"),
-        "SMS_MAX_BATCH_SIZE": ("sms", "max_batch_size"),
-        "SMS_BATCH_INTERVAL": ("sms", "batch_interval"),
     }
-
-    for env_key, (section, key) in env_mappings.items():
-        env_val = os.environ.get(env_key)
-        if env_val is not None:
-            # 尝试转换为正确的类型
-            current_type = type(merged[section][key])
-            if current_type == int:
-                env_val = int(env_val)
-            elif current_type == float:
-                env_val = float(env_val)
-            merged[section][key] = env_val
-            print(f"[ENV] {env_key}={env_val}")
-
+    for env_key, (sec, key) in env_map.items():
+        val = os.environ.get(env_key)
+        if val is not None:
+            if type(merged[sec][key]) == int:
+                val = int(val)
+            merged[sec][key] = val
     return merged
 
 
 config = load_config()
+COM_PORT = config["serial"]["port"]
+BAUD_RATE = int(config["serial"]["baud_rate"])
+SERIAL_TIMEOUT = int(config["serial"]["timeout"])
+SERVER_HOST = config["server"]["host"]
+SERVER_PORT = int(config["server"]["port"])
+CMD_WAIT = float(config["sms"]["cmd_wait"])
+SEND_WAIT = float(config["sms"]["send_wait"])
+PROMPT_WAIT = float(config["sms"]["prompt_wait"])
+MAX_CONTENT_LENGTH = int(config["sms"]["max_content_length"])
+MAX_CHINESE_CHARS = int(config["sms"]["max_chinese_chars"])
 
-# 提取为全局变量（方便使用）
-COM_PORT: str = config["serial"]["port"]
-BAUD_RATE: int = config["serial"]["baud_rate"]
-SERIAL_TIMEOUT: int = config["serial"]["timeout"]
-SERVER_HOST: str = config["server"]["host"]
-SERVER_PORT: int = config["server"]["port"]
-CMD_WAIT: float = config["sms"]["cmd_wait"]
-SEND_WAIT: float = config["sms"]["send_wait"]
-MAX_CONTENT_LENGTH: int = config["sms"]["max_content_length"]
-MAX_BATCH_SIZE: int = config["sms"]["max_batch_size"]
-BATCH_INTERVAL: float = config["sms"]["batch_interval"]
-# ===================
 
-# 串口锁（防止并发请求冲突）
+# ====== FastAPI App ======
+
+app = FastAPI(
+    title="SMS Cat API",
+    description="M100M-B2 (Y410E) 4G模块 短信收发RESTful API服务 | 方案: Text+IRA+UCS2BE",
+    version="2.0.0",
+)
+
+# 串口锁，防止并发请求冲突
 serial_lock = threading.Lock()
 
-# 全局串口对象（复用连接）
-_serial_port: Optional[serial.Serial] = None
 
+# ====== 数据模型 ======
 
 class SmsRequest(BaseModel):
-    """发送短信请求体"""
-    Mobile: str = Field(..., description="接收手机号（11位）", pattern=r"^1\d{10}$")
-    Content: str = Field(..., description="短信内容（最大500字）", min_length=1, max_length=MAX_CONTENT_LENGTH)
+    Mobile: str = Field(..., description="接收手机号（11位）")
+    Content: str = Field(..., description="短信内容", min_length=1, max_length=MAX_CONTENT_LENGTH)
+
+
+class BatchRequest(BaseModel):
+    messages: List[SmsRequest] = Field(..., max_items=50, description="批量短信列表")
 
 
 class ResponseStatus(str, Enum):
@@ -152,387 +136,565 @@ class ResponseStatus(str, Enum):
     FAILED = "failed"
 
 
-class SmsResponse(BaseModel):
-    """API统一响应格式"""
+class ApiResponse(BaseModel):
     status: ResponseStatus
     message: str
     data: Optional[dict] = None
 
 
-class HealthResponse(BaseModel):
-    """健康检查响应"""
+class SmsMessage(BaseModel):
+    index: int
+    sender: str
+    time: str
     status: str
+    content: Optional[str] = None
+    raw_hex: Optional[str] = None
+
+
+class StatusInfo(BaseModel):
     module_connected: bool
     sim_ready: bool
+    imsi: Optional[str] = None
+    operator: Optional[str] = None
+    signal: Optional[int] = None
+    network_registered: bool
+    sms_count: int
+    storage_total: int
 
 
-def contains_non_ascii(text: str) -> bool:
-    """检查文本是否包含非ASCII字符（如中文）"""
-    return any(ord(char) > 127 for char in text)
+# ====== 串口操作核心 ======
+
+class SerialManager:
+    """每次操作独立开/关串口，用上下文管理器确保释放"""
+
+    def __init__(self):
+        self._ser = None
+
+    def __enter__(self):
+        self._ser = serial.Serial(COM_PORT, BAUD_RATE, timeout=SERIAL_TIMEOUT)
+        time.sleep(0.8)  # 等待串口稳定和模组响应就绪
+        return self._ser
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._ser and self._ser.is_open:
+            self._ser.close()
+        self._ser = None
+        return False
 
 
-def build_pdu(phone_number: str, content: str) -> tuple:
-    """
-    构建 PDU 格式短信数据（支持UCS-2中文编码）
-    返回 (pdu_hex_string, pdu_length_in_bytes)
-    
-    PDU格式说明:
-      00        - SMSC长度(0=使用默认)
-      11        - SMS-SUBMIT
-      00        - TP-MR
-      XX        - 目标地址长度
-      91        - 国际号码
-      [交换后号码]- 目标号码
-      00        - 协议标识
-      08/00     - DCS(UCS-2/GSM7)
-      AA        - 有效期(4天)
-      UDL       - 用户数据长度
-      [HEX内容] - 编码后的用户数据
-    """
-    num = phone_number.strip()
-    if num.startswith("+"):
-        num = num[1:]
-    if num.startswith("86") and len(num) == 13:
-        num = num[2:]
-
-    number_len = len(num)
-    if number_len % 2 != 0:
-        num += "F"
-
-    swapped_num = ""
-    for i in range(0, len(num), 2):
-        swapped_num += num[i + 1] + num[i]
-
-    if contains_non_ascii(content):
-        encoded = content.encode("utf-16-be")
-        dcs = "08"
-        udl = format(len(encoded), "02X")
-    else:
-        encoded = content.encode("ascii")
-        dcs = "00"
-        udl = format(len(content), "02X")
-
-    hex_content = encoded.hex().upper()
-
-    pdu = f"00110000{number_len:02X}91{swapped_num}00{dcs}AA{udl}{hex_content}"
-    return pdu, len(pdu) // 2
-
-
-def get_serial() -> serial.Serial:
-    """获取或创建串口连接（带缓存）"""
-    global _serial_port
-    if _serial_port is None or not _serial_port.is_open:
-        _serial_port = serial.Serial(COM_PORT, BAUD_RATE, timeout=SERIAL_TIMEOUT)
-        time.sleep(0.5)  # 等待串口稳定
-    return _serial_port
-
-
-def send_at_cmd(ser: serial.Serial, cmd: str, wait: float = CMD_WAIT) -> str:
-    """发送AT命令并读取响应"""
+def send_at(ser: serial.Serial, cmd: str, wait: float = CMD_WAIT) -> str:
+    """发送AT命令并读取完整响应"""
     ser.reset_input_buffer()
-    ser.write((cmd + "\r\n").encode("utf-8"))
+    ser.write((cmd + '\r\n').encode('ascii'))
     time.sleep(wait)
-    response = b""
-    while ser.in_waiting > 0:
-        response += ser.read(ser.in_waiting)
+    buf = b''
+    deadline = time.time() + wait + 1
+    while time.time() < deadline:
+        if ser.in_waiting > 0:
+            buf += ser.read(ser.in_waiting)
+        else:
+            time.sleep(0.05)
+    return buf.decode('utf-8', errors='replace').strip()
+
+
+def wait_prompt(ser: serial.Serial, timeout: float = PROMPT_WAIT) -> tuple[bool, bytes]:
+    """等待 > 提示符"""
+    buf = b''
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if ser.in_waiting > 0:
+            chunk = ser.read(ser.in_waiting)
+            buf += chunk
+            if b'>' in chunk:
+                return True, buf
         time.sleep(0.05)
-    return response.decode("utf-8", errors="replace").strip()
+    return False, buf
 
 
-def send_sms_raw(phone: str, content: str) -> dict:
+def decode_sms_content(raw: str) -> str:
     """
-    执行完整的PDU模式短信发送（自动处理中文UCS-2编码）
-    PDU模式比文本模式兼容性更好，中文短信100%可靠
+    解码短信原始内容。
+    模组返回的Text模式下接收到的内容可能是：
+    - 直接可读文本（英文/数字）
+    - UCS-2 BE hex编码（中文），需要 utf-16-be 解码
     """
-    # 构建PDU数据
-    pdu, pdu_len = build_pdu(phone, content)
-    need_ucs2 = contains_non_ascii(content)
+    # 去掉引号和空白
+    clean = raw.strip().strip('"')
+
+    # 如果全是hex字符且长度足够，尝试当作UCS2BE hex解码
+    if len(clean) >= 8 and len(clean) % 2 == 0:
+        try:
+            if all(c in '0123456789ABCDEFabcdef' for c in clean):
+                decoded = unhexlify(clean).decode('utf-16-be', errors='strict')
+                # 验证解码结果包含有效Unicode字符（排除纯ASCII误判）
+                if any(ord(c) > 127 for c in decoded):
+                    return decoded
+        except Exception:
+            pass
+
+    # 直接返回原文
+    return raw.strip('"')
+
+
+def parse_cmgl_line(header: str) -> dict:
+    """解析 CMGL 返回的头行信息"""
+    # 格式: +CMGL: index,"status","sender",,"time"
+    info = {'index': 0, 'status': '', 'sender': '', 'time': ''}
+    parts = header.replace('+CMGL:', '').strip().split(',')
+    if len(parts) >= 1:
+        info['index'] = int(parts[0].strip())
+    if len(parts) >= 2:
+        info['status'] = parts[1].strip().strip('"')
+    if len(parts) >= 3:
+        info['sender'] = parts[2].strip().strip('"')
+    if len(parts) >= 5:
+        info['time'] = parts[4].strip().strip('"')
+    return info
+
+
+# ====== 业务逻辑：发送短信 ======
+
+def do_send_sms(phone: str, content: str) -> dict:
+    """
+    执行短信发送（使用验证通过的 Text+IRA+UCS2BE 方案）
+    每次调用内部管理串口生命周期：打开→操作→关闭
+    """
+    has_chinese = any(ord(c) > 127 for c in content)
 
     result = {
         "phone": phone,
         "content": content,
-        "mode": "PDU",
-        "charset": "UCS-2" if need_ucs2 else "GSM7",
-        "pdu_length": pdu_len,
-        "at_test": False,
-        "sim_ready": False,
-        "pdu_mode": False,
+        "has_chinese": has_chinese,
+        "encoded_bytes": 0,
         "sent": False,
         "cmgs_response": "",
-        "error": None
+        "error": None,
     }
 
-    ser = get_serial()
+    with SerialManager() as ser:
+        # 1. AT测试
+        resp = send_at(ser, 'AT')
+        if 'OK' not in resp:
+            result['error'] = f'模块无响应: {resp}'
+            return result
 
-    # Step 1: 测试通信
-    resp = send_at_cmd(ser, "AT")
-    if "OK" not in resp:
-        result["error"] = f"模块无响应，返回: {resp}"
-        return result
-    result["at_test"] = True
+        # 2. SIM卡
+        resp = send_at(ser, 'AT+CPIN?')
+        if 'READY' not in resp:
+            result['error'] = f'SIM卡未就绪: {resp}'
+            return result
 
-    # Step 2: 检查SIM卡
-    resp = send_at_cmd(ser, "AT+CPIN?")
-    if "READY" not in resp:
-        result["error"] = f"SIM卡未就绪，返回: {resp}"
-        return result
-    result["sim_ready"] = True
+        # 3. Text模式
+        resp = send_at(ser, 'AT+CMGF=1')
+        if 'OK' not in resp:
+            result['error'] = f'Text模式设置失败: {resp}'
+            return result
 
-    # Step 3: 设置PDU模式（关键：不是文本模式！）
-    resp = send_at_cmd(ser, "AT+CMGF=0")
-    if "OK" not in resp:
-        result["error"] = f"无法设置PDU模式，返回: {resp}"
-        return result
-    result["pdu_mode"] = True
+        # 4. IRA字符集
+        resp = send_at(ser, 'AT+CSCS="IRA"')
+        if 'OK' not in resp:
+            result['error'] = f'字符集设置失败: {resp}'
+            return result
 
-    # Step 4: 发送CMGS命令 + 等待 > 提示符
-    cmd = f'AT+CMGS={pdu_len}'
-    ser.reset_input_buffer()
-    ser.write((cmd + "\r\n").encode("utf-8"))
-    time.sleep(1)
+        # 5. 编码内容
+        enc_data = content.encode('utf-16-be')  # UCS-2 BigEndian
+        result['encoded_bytes'] = len(enc_data)
+        chinese_char_count = len(enc_data) // 2
 
-    # 循环读取 > 提示符
-    prompt = b""
-    got_prompt = False
-    for _ in range(30):
-        if ser.in_waiting > 0:
-            chunk = ser.read(ser.in_waiting)
-            prompt += chunk
-            if b">" in chunk or ">" in chunk.decode("utf-8", errors="replace"):
-                got_prompt = True
-                break
-        time.sleep(0.1)
+        if chinese_char_count > MAX_CHINESE_CHARS:
+            result['error'] = f'内容超长: {chinese_char_count}字（上限{MAX_CHINESE_CHARS}字/140字节）'
+            return result
 
-    if not got_prompt:
-        result["error"] = f"未收到>提示符，返回: {prompt.decode('utf-8', errors='replace')}"
-        return result
+        # 6. 发送（注意：不能使用send_at，因为它会消费掉>提示符）
+        ser.reset_input_buffer()
+        ser.write(f'AT+CMGS="{phone}"\r\n'.encode('ascii'))
+        time.sleep(1.0)
+        got, prompt_buf = wait_prompt(ser)
+        if not got:
+            result['error'] = f'未收到>提示符: {prompt_buf.decode("utf-8","replace")}'
+            return result
 
-    # Step 5: 发送PDU数据 + Ctrl+Z (0x1A)
-    ser.write(pdu.encode("ascii"))
-    time.sleep(0.15)
-    ser.write(b"\x1A")
-    time.sleep(SEND_WAIT)
+        ser.write(enc_data)
+        time.sleep(0.15)
+        ser.write(b'\x1A')  # Ctrl+Z
+        time.sleep(SEND_WAIT)
 
-    # 读取发送结果
-    result_resp = b""
-    while ser.in_waiting > 0:
-        result_resp += ser.read(ser.in_waiting)
-        time.sleep(0.05)
+        # 7. 读结果
+        buf = b''
+        while ser.in_waiting > 0:
+            buf += ser.read(ser.in_waiting)
+            time.sleep(0.05)
+        result_str = buf.decode('utf-8', errors='replace').strip()
+        result['cmgs_response'] = result_str
 
-    result_str = result_resp.decode("utf-8", errors="replace").strip()
-    result["cmgs_response"] = result_str
+        if '+CMGS:' in result_str or ('OK' in result_str and '+CMS' in result_str):
+            result['sent'] = True
+        else:
+            result['error'] = f'发送异常: {result_str}'
 
-    if "+CMGS:" in result_str or "OK" in result_str:
-        result["sent"] = True
-    else:
-        result["error"] = f"发送失败，返回: {result_str}"
-
+    # SerialManager.__exit__ 自动关闭串口
     return result
 
 
+# ====== 业务逻辑：接收/读取/删除短信 ======
+
+def do_list_sms(status_filter: str = "ALL") -> List[dict]:
+    """
+    读取短信列表
+    status_filter: ALL / REC UNREAD / REC READ / STO UNSENT / STO SENT
+    """
+    messages = []
+    with SerialManager() as ser:
+        send_at(ser, 'AT')
+        send_at(ser, 'AT+CMGF=1', 0.5)
+        send_at(ser, 'AT+CSCS="IRA"', 0.5)
+        resp = send_at(ser, f'AT+CMGL="{status_filter}"', 3)
+
+        lines = [l.strip() for l in resp.split('\n') if l.strip()]
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            if line.startswith('+CMGL'):
+                info = parse_cmgl_line(line)
+                raw_content = ''
+                # 下一行是内容
+                if i + 1 < len(lines):
+                    next_line = lines[i + 1]
+                    if not next_line.startswith('+') and next_line != 'OK':
+                        raw_content = next_line
+                        i += 1
+                decoded = decode_sms_content(raw_content) if raw_content else ''
+                messages.append({
+                    'index': info['index'],
+                    'sender': info['sender'],
+                    'time': info['time'],
+                    'status': info['status'],
+                    'content': decoded,
+                })
+            i += 1
+    return messages
+
+
+def do_read_sms(index: int) -> Optional[dict]:
+    """读取指定序号的单条短信详情"""
+    with SerialManager() as ser:
+        send_at(ser, 'AT')
+        send_at(ser, 'AT+CMGF=1', 0.5)
+        send_at(ser, 'AT+CSCS="IRA"', 0.5)
+        resp = send_at(ser, f'AT+CMGR={index}', 3)
+
+        if '+CMS ERROR' in resp or '+CME ERROR' in resp:
+            return None
+
+        lines = [l.strip() for l in resp.split('\n') if l.strip()]
+        header_info = {}
+        raw_content = ''
+        for line in lines:
+            if line.startswith('+CMGR'):
+                # +CMGR:"status","sender",,"time"
+                parts = line.replace('+CMGR:', '').split(',')
+                if len(parts) >= 2:
+                    header_info['status'] = parts[0].strip().strip('"')
+                if len(parts) >= 3:
+                    header_info['sender'] = parts[1].strip().strip('"')
+                if len(parts) >= 5:
+                    header_info['time'] = parts[4].strip().strip('"')
+            elif line and not line.startswith('+') and line != 'OK':
+                raw_content = line
+
+        if not header_info:
+            return None
+
+        return {
+            'index': index,
+            'sender': header_info.get('sender', ''),
+            'time': header_info.get('time', ''),
+            'status': header_info.get('status', ''),
+            'content': decode_sms_content(raw_content) if raw_content else '',
+        }
+
+
+def do_delete_sms(index: int) -> bool:
+    """删除指定序号短信"""
+    with SerialManager() as ser:
+        send_at(ser, 'AT')
+        resp = send_at(ser, f'AT+CMGD={index}', 2)
+        return 'OK' in resp
+
+
+def do_delete_all_read() -> dict:
+    """删除所有已读短信"""
+    with SerialManager() as ser:
+        send_at(ser, 'AT')
+        resp = send_at(ser, 'AT+CMGD=1,4', 2)
+        return {'ok': 'OK' in resp, 'response': resp}
+
+
+def do_get_status() -> dict:
+    """获取模组完整状态"""
+    status = {
+        'module_connected': False,
+        'sim_ready': False,
+        'imsi': None,
+        'operator': None,
+        'signal': None,
+        'network_registered': False,
+        'sms_count': 0,
+        'storage_total': 10,
+    }
+    try:
+        with SerialManager() as ser:
+            resp = send_at(ser, 'AT', 1)
+            status['module_connected'] = 'OK' in resp
+
+            if not status['module_connected']:
+                return status
+
+            resp = send_at(ser, 'AT+CPIN?', 2)
+            status['sim_ready'] = 'READY' in resp
+
+            if status['sim_ready']:
+                resp = send_at(ser, 'AT+CIMI', 2)
+                if 'ERROR' not in resp:
+                    for line in resp.split('\n'):
+                        line = line.strip()
+                        if line.isdigit() and len(line) > 5:
+                            status['imsi'] = line
+                            break
+
+                resp = send_at(ser, 'AT+COPS?', 2)
+                for line in resp.split('\n'):
+                    if 'COPS:' in line:
+                        parts = line.split(',')
+                        if len(parts) >= 3:
+                            op = parts[2].strip().strip('"')
+                            status['operator'] = op
+                        break
+
+                resp = send_at(ser, 'AT+CSQ', 1)
+                for line in resp.split('\n'):
+                    if 'CSQ:' in line:
+                        rssi = line.split(':')[1].split(',')[0].strip()
+                        status['signal'] = int(rssi)
+                        break
+
+                resp = send_at(ser, 'AT+CREG?', 1)
+                reg_val = '0'
+                for line in resp.split('\n'):
+                    if 'CREG:' in line:
+                        parts = line.split(',')
+                        reg_val = parts[-1].strip().rstrip('\r\n').strip() if len(parts) > 1 else '0'
+                        break
+                status['network_registered'] = reg_val in ('1', '5')
+
+            # 短信数量
+            send_at(ser, 'AT+CMGF=1', 0.5)
+            resp = send_at(ser, 'AT+CMGL="ALL"', 2)
+            count = sum(1 for l in resp.split('\n') if l.strip().startswith('+CMGL'))
+            status['sms_count'] = count
+
+            # 存储容量
+            resp = send_at(ser, 'AT+CPMS?', 1)
+            for line in resp.split('\n'):
+                if 'CPMS:' in line:
+                    parts = line.split(',')
+                    if len(parts) >= 3:
+                        total = parts[1].strip()
+                        try:
+                            status['storage_total'] = int(total)
+                        except ValueError:
+                            pass
+                    break
+
+    except Exception as e:
+        status['error'] = str(e)
+    return status
+
+
+# ====== API 接口 ======
+
 @app.get("/", tags=["Root"])
 async def root():
-    """根路径 - API欢迎信息和当前配置"""
     return {
-        "service": "SMS Gateway API (M100M-B2)",
-        "version": "1.0.0",
-        "config": {
-            "serial_port": COM_PORT,
-            "baud_rate": BAUD_RATE,
-            "server_host": SERVER_HOST,
-            "server_port": SERVER_PORT,
-        },
+        "service": "SMS Cat API v2.0",
+        "module": "M100M-B2 (Y410E)",
+        "send_method": "Text Mode + IRA + UCS-2 BigEndian",
         "endpoints": {
-            "send_sms": "/api/sms/send (POST)",
-            "batch_sms": "/api/sms/batch (POST)",
-            "health": "/api/health (GET)",
-            "config": "/api/config (GET)",
-            "docs": "/docs (Swagger UI)"
-        }
+            "send": "POST /api/sms/send",
+            "batch": "POST /api/sms/batch",
+            "list": "GET  /api/sms/list",
+            "read": "GET  /api/sms/read/{index}",
+            "delete_one": "DELETE /api/sms/delete/{index}",
+            "delete_all": "DELETE /api/sms/delete/all",
+            "status": "GET  /api/status",
+            "docs": "/docs",
+        },
     }
 
 
-@app.get("/api/config", tags=["System"])
-async def get_config():
-    """
-    ## 查看当前配置
-
-    返回当前加载的所有配置项（不包含敏感信息），
-    方便确认服务运行参数是否正确。
-    """
-    return {
-        "source": str(Path(__file__).parent / "config.toml"),
-        "serial": {
-            "port": COM_PORT,
-            "baud_rate": BAUD_RATE,
-            "timeout": SERIAL_TIMEOUT,
-        },
-        "server": {
-            "host": SERVER_HOST,
-            "port": SERVER_PORT,
-        },
-        "sms": {
-            "cmd_wait": CMD_WAIT,
-            "send_wait": SEND_WAIT,
-            "max_content_length": MAX_CONTENT_LENGTH,
-            "max_batch_size": MAX_BATCH_SIZE,
-            "batch_interval": BATCH_INTERVAL,
-        }
-    }
-
-
-@app.get("/api/health", response_model=HealthResponse, tags=["System"])
-async def health_check():
-    """健康检查 - 检查模块和SIM卡状态"""
-    try:
-        with serial_lock:
-            ser = get_serial()
-            resp = send_at_cmd(ser, "AT")
-            module_ok = "OK" in resp
-
-            sim_ok = False
-            if module_ok:
-                resp = send_at_cmd(ser, "AT+CPIN?")
-                sim_ok = "READY" in resp
-
-            return HealthResponse(
-                status="ok" if module_ok else "error",
-                module_connected=module_ok,
-                sim_ready=sim_ok
-            )
-    except Exception as e:
-        return HealthResponse(status="error", module_connected=False, sim_ready=False)
-
-
-@app.post("/api/sms/send", response_model=SmsResponse, tags=["SMS"])
-async def send_sms(req: SmsRequest):
-    """
-    ## 发送短信
+@app.post("/api/sms/send", response_model=ApiResponse, tags=["SMS Send"])
+async def api_send_sms(req: SmsRequest):
+    """## 发送短信（支持中英文自动检测）
 
     **请求示例:**
     ```json
-    {
-        "Mobile": "13800138000",
-        "Content": "你好，这是一条测试短信！"
-    }
-    ```
-
-    **成功响应:**
-    ```json
-    {
-        "status": "success",
-        "message": "短信发送成功",
-        "data": {
-            "phone": "13800138000",
-            "content": "你好，这是一条测试短信！",
-            "sent": true,
-            "cmgs_response": "+CMGS: 181\\nOK"
-        }
-    }
+    {"Mobile": "13800138000", "Content": "你好！祝你工作顺利！"}
     ```
     """
-    # 参数校验
-    if len(req.Mobile) != 11 or not req.Mobile.startswith("1"):
-        raise HTTPException(status_code=400, detail="手机号格式错误，需要11位中国手机号")
-
+    if len(req.Mobile) != 11 or not req.Mobile.startswith('1'):
+        raise HTTPException(400, "手机号格式错误，需要11位中国手机号")
     if not req.Content.strip():
-        raise HTTPException(status_code=400, detail="短信内容不能为空")
+        raise HTTPException(400, "短信内容不能为空")
 
-    try:
-        with serial_lock:
-            result = send_sms_raw(req.Mobile, req.Content)
+    with serial_lock:
+        result = do_send_sms(req.Mobile, req.Content)
 
-        if result["sent"]:
-            return SmsResponse(
-                status=ResponseStatus.SUCCESS,
-                message="短信发送成功",
-                data={
-                    "phone": result["phone"],
-                    "content": result["content"],
-                    "sent": True,
-                    "cmgs_response": result["cmgs_response"]
-                }
-            )
-        else:
-            error_msg = result.get("error") or "未知错误"
-            raise HTTPException(status_code=500, detail=f"短信发送失败: {error_msg}")
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"服务内部错误: {str(e)}")
+    if result['sent']:
+        return ApiResponse(
+            status=ResponseStatus.SUCCESS,
+            message="短信发送成功",
+            data={
+                "phone": result['phone'],
+                "content": result['content'],
+                "has_chinese": result['has_chinese'],
+                "encoded_bytes": result['encoded_bytes'],
+                "sent": True,
+                "cmgs_response": result['cmgs_response'],
+            },
+        )
+    else:
+        raise HTTPException(500, detail=f"发送失败: {result.get('error', '未知错误')}")
 
 
-@app.post("/api/sms/batch", response_model=SmsResponse, tags=["SMS"])
-async def send_batch_sms(requests: list[SmsRequest]):
-    """
-    ## 批量发送短信
+@app.post("/api/sms/batch", response_model=ApiResponse, tags=["SMS Send"])
+async def api_send_batch(batch_req: BatchRequest):
+    """## 批量发送短信（串行执行）
 
     **请求示例:**
     ```json
-    [
+    {
+      "messages": [
         {"Mobile": "13800138000", "Content": "你好"},
         {"Mobile": "13900139000", "Content": "测试"}
-    ]
+      ]
+    }
     ```
-
-    注意：批量发送是**串行执行**的（因为只有一个串口口），
-    每条短信大约需要3-5秒。
     """
-    if len(requests) == 0:
-        raise HTTPException(status_code=400, detail="请求列表不能为空")
-
-    if len(requests) > MAX_BATCH_SIZE:
-        raise HTTPException(status_code=400, detail=f"单次最多发送{MAX_BATCH_SIZE}条短信")
+    msgs = batch_req.messages
+    if not msgs:
+        raise HTTPException(400, "消息列表不能为空")
 
     results = []
-    success_count = 0
-    fail_count = 0
+    ok = 0
+    fail = 0
 
-    try:
-        with serial_lock:
-            for req in requests:
-                result = send_sms_raw(req.Mobile, req.Content)
-                results.append({
-                    "phone": req.Mobile,
-                    "sent": result["sent"],
-                    "error": result.get("error")
-                })
-                if result["sent"]:
-                    success_count += 1
-                else:
-                    fail_count += 1
-                # 两条短信之间间隔（可配置）
-                time.sleep(BATCH_INTERVAL)
+    with serial_lock:
+        for req in msgs:
+            result = do_send_sms(req.Mobile, req.Content)
+            results.append({
+                "phone": req.Mobile,
+                "content": req.Content[:20] + "..." if len(req.Content) > 20 else req.Content,
+                "sent": result['sent'],
+                "error": result.get('error'),
+            })
+            if result['sent']:
+                ok += 1
+            else:
+                fail += 1
+            time.sleep(1)
 
-        return SmsResponse(
-            status=ResponseStatus.SUCCESS,
-            message=f"批量发送完成: 成功{success_count}条, 失败{fail_count}条",
-            data={
-                "total": len(requests),
-                "success": success_count,
-                "failed": fail_count,
-                "details": results
-            }
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"批量发送异常: {str(e)}")
+    return ApiResponse(
+        status=ResponseStatus.SUCCESS,
+        message=f"批量完成: 成功{ok}条, 失败{fail}条",
+        data={"total": len(msgs), "success": ok, "failed": fail, "details": results},
+    )
 
+
+@app.get("/api/sms/list", response_model=ApiResponse, tags=["SMS Receive"])
+async def api_list_sms(status: str = "ALL"):
+    """## 获取已存储短信列表
+
+    **status参数:** ALL / REC UNREAD / REC READ / STO UNSENT / STO SENT
+    """
+    valid_statuses = ["ALL", "REC UNREAD", "REC READ", "STO UNSENT", "STO SENT"]
+    if status.upper() not in valid_statuses:
+        raise HTTPException(400, f"无效的status参数，可选值: {valid_statuses}")
+
+    with serial_lock:
+        messages = do_list_sms(status.upper())
+
+    return ApiResponse(
+        status=ResponseStatus.SUCCESS,
+        message=f"共{len(messages)}条短信",
+        data={"count": len(messages), "messages": messages},
+    )
+
+
+@app.get("/api/sms/read/{index}", response_model=ApiResponse, tags=["SMS Receive"])
+async def api_read_sms(index: int):
+    """## 读取指定序号的单条短信（含完整解码内容）"""
+    with serial_lock:
+        msg = do_read_sms(index)
+
+    if msg is None:
+        raise HTTPException(404, f"第{index}序号没有短信")
+
+    return ApiResponse(
+        status=ResponseStatus.SUCCESS,
+        message="读取成功",
+        data=msg,
+    )
+
+
+@app.delete("/api/sms/delete/{index}", response_model=ApiResponse, tags=["SMS Receive"])
+async def api_delete_sms(index: int):
+    """## 删除指定序号的短信"""
+    with serial_lock:
+        ok = do_delete_sms(index)
+
+    if ok:
+        return ApiResponse(status=ResponseStatus.SUCCESS, message=f"已删除第{index}条短信", data=None)
+    else:
+        raise HTTPException(500, detail=f"删除第{index}条短信失败")
+
+
+@app.delete("/api/sms/delete/all", response_model=ApiResponse, tags=["SMS Receive"])
+async def api_delete_all_sms():
+    """## 清空所有已读短信"""
+    with serial_lock:
+        result = do_delete_all_read()
+
+    if result['ok']:
+        return ApiResponse(status=ResponseStatus.SUCCESS, message="已清空所有已读短信", data=None)
+    else:
+        raise HTTPException(500, detail=f"清空失败: {result.get('response')}")
+
+
+@app.get("/api/status", response_model=ApiResponse, tags=["System"])
+async def api_status():
+    """## 查看模组和SIM卡完整状态（信号、运营商、网络注册、短信数量等）"""
+    with serial_lock:
+        status = do_get_status()
+
+    return ApiResponse(
+        status=ResponseStatus.SUCCESS if status.get('module_connected') else ResponseStatus.FAILED,
+        message="模组状态正常" if status.get('module_connected') else "模组无响应",
+        data=status,
+    )
+
+
+# ====== 启动入口 ======
 
 if __name__ == "__main__":
     import uvicorn
 
-    print("=" * 55)
-    print("   SMS Gateway API - M100M-B2 / Y410E 短信猫服务")
-    print("=" * 55)
-    print(f"   启动地址: http://{SERVER_HOST}:{SERVER_PORT}")
-    print(f"   API文档:  http://{SERVER_HOST}:{SERVER_PORT}/docs")
-    print(f"   配置文件: {Path(__file__).parent / 'config.toml'}")
-    print(f"   串口端口: {COM_PORT} @ {BAUD_RATE}")
-    print(f"   发送接口: POST /api/sms/send")
-    print(f"   健康检查: GET  /api/health")
-    print("=" * 55)
+    print("=" * 58)
+    print("   SMS Cat API v2.0  |  M100M-B2 (Y410E)")
+    print("=" * 58)
+    print(f"   地址: http://{SERVER_HOST}:{SERVER_PORT}")
+    print(f"   文档: http://{SERVER_HOST}:{SERVER_PORT}/docs")
+    print(f"   串口: {COM_PORT} @ {BAUD_RATE}")
+    print(f"   发送方案: Text + IRA + UCS-2 BigEndian")
+    print("=" * 58)
 
     uvicorn.run(app, host=SERVER_HOST, port=SERVER_PORT)
