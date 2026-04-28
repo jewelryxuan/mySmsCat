@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+
+<html class="light" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "tertiary-container": "#db3239",
+                        "surface-bright": "#f9f9f9",
+                        "on-error-container": "#93000a",
+                        "on-secondary-fixed-variant": "#1a5200",
+                        "tertiary": "#b71423",
+                        "on-tertiary-fixed-variant": "#930016",
+                        "surface-tint": "#0059c7",
+                        "secondary-container": "#85fa51",
+                        "surface": "#f9f9f9",
+                        "inverse-primary": "#afc6ff",
+                        "surface-dim": "#dadada",
+                        "background": "#f9f9f9",
+                        "secondary-fixed": "#88fd54",
+                        "primary": "#0057c2",
+                        "primary-fixed": "#d9e2ff",
+                        "on-tertiary-container": "#fffbff",
+                        "on-secondary-fixed": "#062100",
+                        "inverse-surface": "#2f3131",
+                        "primary-container": "#006ef2",
+                        "on-tertiary-fixed": "#410005",
+                        "tertiary-fixed-dim": "#ffb3ae",
+                        "on-surface-variant": "#414755",
+                        "on-secondary": "#ffffff",
+                        "surface-container-lowest": "#ffffff",
+                        "on-surface": "#1a1c1c",
+                        "on-error": "#ffffff",
+                        "surface-variant": "#e2e2e2",
+                        "on-background": "#1a1c1c",
+                        "outline-variant": "#c1c6d7",
+                        "on-tertiary": "#ffffff",
+                        "on-primary-container": "#fefcff",
+                        "error-container": "#ffdad6",
+                        "primary-fixed-dim": "#afc6ff",
+                        "tertiary-fixed": "#ffdad7",
+                        "surface-container": "#eeeeee",
+                        "inverse-on-surface": "#f1f1f1",
+                        "outline": "#727786",
+                        "on-secondary-container": "#287100",
+                        "surface-container-highest": "#e2e2e2",
+                        "on-primary": "#ffffff",
+                        "on-primary-fixed-variant": "#004398",
+                        "secondary": "#266d00",
+                        "error": "#ba1a1a",
+                        "secondary-fixed-dim": "#6de039",
+                        "surface-container-high": "#e8e8e8",
+                        "surface-container-low": "#f3f3f3",
+                        "on-primary-fixed": "#001a43"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.25rem",
+                        "lg": "0.5rem",
+                        "xl": "0.75rem",
+                        "full": "9999px"
+                    },
+                    "spacing": {
+                        "sidebar-width": "240px",
+                        "sidebar-collapsed": "64px",
+                        "gutter-grid": "16px",
+                        "unit": "4px",
+                        "margin-page": "24px",
+                        "padding-card": "20px"
+                    },
+                    "fontFamily": {
+                        "h3": ["Inter"],
+                        "label-sm": ["Inter"],
+                        "h1": ["Inter"],
+                        "body-lg": ["Inter"],
+                        "body-sm": ["Inter"],
+                        "h2": ["Inter"],
+                        "label-md": ["Inter"],
+                        "body-md": ["Inter"]
+                    },
+                    "fontSize": {
+                        "h3": ["20px", {"lineHeight": "28px", "fontWeight": "600"}],
+                        "label-sm": ["12px", {"lineHeight": "12px", "fontWeight": "500"}],
+                        "h1": ["30px", {"lineHeight": "38px", "fontWeight": "600"}],
+                        "body-lg": ["16px", {"lineHeight": "24px", "fontWeight": "400"}],
+                        "body-sm": ["12px", {"lineHeight": "20px", "fontWeight": "400"}],
+                        "h2": ["24px", {"lineHeight": "32px", "fontWeight": "600"}],
+                        "label-md": ["14px", {"lineHeight": "14px", "fontWeight": "500"}],
+                        "body-md": ["14px", {"lineHeight": "22px", "fontWeight": "400"}]
+                    }
+                }
+            }
+        }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        body {
+            background-color: #f5f5f5;
+        }
+    </style>
+</head>
+<body class="font-body-md text-on-surface">
+<!-- SideNavBar -->
+<aside class="fixed left-0 top-0 h-screen w-60 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 font-['Inter'] antialiased text-sm font-medium flex flex-col h-full z-40">
+<div class="p-6">
+<h1 class="text-lg font-bold tracking-tight text-slate-900 dark:text-white">SMS Gateway</h1>
+<p class="text-xs text-slate-500 font-normal">Enterprise Admin</p>
+</div>
+<nav class="flex-1 px-2 space-y-1">
+<a class="flex items-center gap-3 px-4 py-3 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors active:scale-[0.98]" href="#">
+<span class="material-symbols-outlined" data-icon="dashboard">dashboard</span>
+                Dashboard
+            </a>
+<a class="flex items-center gap-3 px-4 py-3 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors active:scale-[0.98]" href="#">
+<span class="material-symbols-outlined" data-icon="send_to_mobile">send_to_mobile</span>
+                Send SMS
+            </a>
+<a class="flex items-center gap-3 px-4 py-3 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors active:scale-[0.98]" href="#">
+<span class="material-symbols-outlined" data-icon="forum">forum</span>
+                Messages
+            </a>
+<a class="flex items-center gap-3 px-4 py-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 border-r-4 border-blue-600 transition-all active:scale-[0.98]" href="#">
+<span class="material-symbols-outlined" data-icon="layers">layers</span>
+                Batch
+            </a>
+<a class="flex items-center gap-3 px-4 py-3 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors active:scale-[0.98]" href="#">
+<span class="material-symbols-outlined" data-icon="signal_cellular_alt">signal_cellular_alt</span>
+                Status
+            </a>
+<a class="flex items-center gap-3 px-4 py-3 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors active:scale-[0.98]" href="#">
+<span class="material-symbols-outlined" data-icon="settings">settings</span>
+                Settings
+            </a>
+</nav>
+<div class="p-4 border-t border-slate-200 dark:border-slate-800">
+<div class="flex items-center gap-3">
+<div class="w-8 h-8 rounded-full bg-primary-container flex items-center justify-center text-white font-bold">A</div>
+<div class="overflow-hidden">
+<p class="text-sm font-semibold truncate text-on-surface">Admin User</p>
+<p class="text-xs text-slate-500 truncate">admin@gateway.local</p>
+</div>
+</div>
+</div>
+</aside>
+<!-- TopAppBar -->
+<header class="sticky top-0 w-full z-30 border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md shadow-sm ml-60 flex items-center justify-between px-6 h-16" style="width: calc(100% - 240px);">
+<div class="flex items-center gap-4 flex-1">
+<div class="relative w-full max-w-md">
+<span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" data-icon="search">search</span>
+<input class="w-full bg-surface-container-low border border-outline-variant rounded-lg pl-10 pr-4 py-2 text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all" placeholder="Search batch IDs, numbers..." type="text"/>
+</div>
+</div>
+<div class="flex items-center gap-6">
+<div class="flex items-center gap-4">
+<button class="text-slate-500 hover:text-blue-600 transition-colors cursor-pointer">
+<span class="material-symbols-outlined" data-icon="notifications">notifications</span>
+</button>
+<button class="text-slate-500 hover:text-blue-600 transition-colors cursor-pointer">
+<span class="material-symbols-outlined" data-icon="wifi_tethering">wifi_tethering</span>
+</button>
+<button class="text-slate-500 hover:text-blue-600 transition-colors cursor-pointer">
+<span class="material-symbols-outlined" data-icon="battery_full">battery_full</span>
+</button>
+</div>
+<div class="h-8 w-[1px] bg-slate-200"></div>
+<span class="text-sm font-semibold text-slate-800 dark:text-slate-100">System Console</span>
+</div>
+</header>
+<!-- Main Content -->
+<main class="ml-60 p-margin-page">
+<div class="max-w-6xl mx-auto space-y-6">
+<!-- Page Header -->
+<div class="flex justify-between items-end">
+<div>
+<h2 class="font-h2 text-h2 text-on-surface">Batch SMS</h2>
+<p class="text-body-md text-on-surface-variant">Upload recipient lists or enter data manually for bulk message distribution.</p>
+</div>
+<div class="flex gap-3">
+<button class="px-4 py-2 border border-outline-variant rounded-lg text-primary font-medium hover:bg-primary-fixed-dim transition-colors text-label-md">
+                        Download Template
+                    </button>
+</div>
+</div>
+<!-- Bento Grid - Batch Config -->
+<div class="grid grid-cols-1 lg:grid-cols-3 gap-gutter-grid">
+<!-- Drag & Drop Zone -->
+<div class="lg:col-span-2 bg-white rounded-xl shadow-[0px_2px_8px_rgba(0,0,0,0.06)] p-padding-card border border-surface-container-highest">
+<div class="flex items-center gap-2 mb-4">
+<span class="material-symbols-outlined text-primary" data-icon="upload_file">upload_file</span>
+<h3 class="font-h3 text-h3">Upload Data</h3>
+</div>
+<div class="border-2 border-dashed border-outline-variant rounded-xl p-12 flex flex-col items-center justify-center bg-surface-container-low hover:bg-surface-container-high transition-colors cursor-pointer group">
+<div class="w-16 h-16 rounded-full bg-primary-container/10 flex items-center justify-center text-primary mb-4 group-hover:scale-110 transition-transform">
+<span class="material-symbols-outlined !text-4xl" data-icon="cloud_upload">cloud_upload</span>
+</div>
+<p class="font-label-md text-on-surface">Drag &amp; Drop your CSV or Excel file</p>
+<p class="text-body-sm text-on-surface-variant mt-1">Maximum file size: 10MB (approx. 50,000 records)</p>
+<button class="mt-6 px-6 py-2 bg-primary text-white font-semibold rounded-lg shadow-sm active:scale-95 transition-all">
+                            Browse Files
+                        </button>
+</div>
+</div>
+<!-- Settings/Summary Panel -->
+<div class="bg-white rounded-xl shadow-[0px_2px_8px_rgba(0,0,0,0.06)] p-padding-card border border-surface-container-highest flex flex-col justify-between">
+<div>
+<div class="flex items-center gap-2 mb-4">
+<span class="material-symbols-outlined text-primary" data-icon="tune">tune</span>
+<h3 class="font-h3 text-h3">Config</h3>
+</div>
+<div class="space-y-4">
+<div>
+<label class="text-label-sm text-on-surface-variant uppercase mb-1 block">Sender Identity</label>
+<select class="w-full bg-white border border-outline-variant rounded-lg px-3 py-2 text-body-md outline-none focus:border-primary">
+<option>Marketing_PROMO</option>
+<option>System_Alerts</option>
+<option>Transactional_OTP</option>
+</select>
+</div>
+<div>
+<label class="text-label-sm text-on-surface-variant uppercase mb-1 block">Priority</label>
+<div class="flex gap-2">
+<button class="flex-1 py-2 border border-primary bg-primary-fixed-dim text-primary rounded-lg text-label-md">High</button>
+<button class="flex-1 py-2 border border-outline-variant text-on-surface-variant rounded-lg text-label-md">Normal</button>
+</div>
+</div>
+</div>
+</div>
+<div class="pt-6 border-t border-surface-container-highest mt-6">
+<div class="flex justify-between mb-4">
+<span class="text-body-md text-on-surface-variant">Est. Delivery Cost</span>
+<span class="font-h3 text-on-surface">$0.00</span>
+</div>
+<button class="w-full py-4 bg-primary text-on-primary font-bold rounded-lg shadow-lg hover:bg-primary-container active:translate-y-[1px] transition-all flex items-center justify-center gap-2">
+<span class="material-symbols-outlined" data-icon="rocket_launch">rocket_launch</span>
+                            Start Sending
+                        </button>
+</div>
+</div>
+<!-- Manual Input Area -->
+<div class="lg:col-span-3 bg-white rounded-xl shadow-[0px_2px_8px_rgba(0,0,0,0.06)] p-padding-card border border-surface-container-highest">
+<div class="flex items-center justify-between mb-4">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-primary" data-icon="keyboard">keyboard</span>
+<h3 class="font-h3 text-h3">Manual Batch Input</h3>
+</div>
+<span class="text-body-sm text-on-surface-variant">Format: [Phone],[Message]</span>
+</div>
+<textarea class="w-full h-32 bg-surface-container-low border border-outline-variant rounded-xl p-4 font-mono text-sm outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all resize-none" placeholder="13800138000,Hello client, your order is ready.
+13800138001,Your appointment is confirmed for tomorrow."></textarea>
+</div>
+</div>
+<!-- Results Table Section -->
+<div class="bg-white rounded-xl shadow-[0px_2px_8px_rgba(0,0,0,0.06)] border border-surface-container-highest overflow-hidden">
+<div class="p-padding-card border-b border-surface-container-highest flex items-center justify-between">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-primary" data-icon="fact_check">fact_check</span>
+<h3 class="font-h3 text-h3">Sending Results</h3>
+</div>
+<div class="flex gap-2">
+<span class="flex items-center gap-1 px-3 py-1 bg-secondary-container/20 text-secondary text-label-sm rounded-full">
+<span class="w-2 h-2 rounded-full bg-secondary"></span> 1,240 Success
+                        </span>
+<span class="flex items-center gap-1 px-3 py-1 bg-tertiary-container/10 text-tertiary text-label-sm rounded-full">
+<span class="w-2 h-2 rounded-full bg-tertiary"></span> 12 Failed
+                        </span>
+</div>
+</div>
+<div class="overflow-x-auto">
+<table class="w-full text-left border-collapse">
+<thead class="bg-surface-container-low">
+<tr>
+<th class="px-6 py-3 text-label-sm text-on-surface-variant font-semibold">Phone Number</th>
+<th class="px-6 py-3 text-label-sm text-on-surface-variant font-semibold">Timestamp</th>
+<th class="px-6 py-3 text-label-sm text-on-surface-variant font-semibold">Status</th>
+<th class="px-6 py-3 text-label-sm text-on-surface-variant font-semibold">Details</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-surface-container-low">
+<tr class="hover:bg-surface-container-low/50 transition-colors">
+<td class="px-6 py-4 text-body-md font-medium text-on-surface">+1 (555) 010-8899</td>
+<td class="px-6 py-4 text-body-sm text-on-surface-variant">2023-11-24 14:20:11</td>
+<td class="px-6 py-4">
+<div class="flex items-center gap-2 text-secondary">
+<span class="material-symbols-outlined !text-lg" data-icon="check_circle">check_circle</span>
+<span class="text-label-md">Success</span>
+</div>
+</td>
+<td class="px-6 py-4 text-body-sm text-on-surface-variant italic">Delivered to handset</td>
+</tr>
+<tr class="hover:bg-surface-container-low/50 transition-colors">
+<td class="px-6 py-4 text-body-md font-medium text-on-surface">+44 20 7946 0958</td>
+<td class="px-6 py-4 text-body-sm text-on-surface-variant">2023-11-24 14:20:10</td>
+<td class="px-6 py-4">
+<div class="flex items-center gap-2 text-tertiary">
+<span class="material-symbols-outlined !text-lg" data-icon="error">error</span>
+<span class="text-label-md">Fail</span>
+</div>
+</td>
+<td class="px-6 py-4 text-body-sm text-tertiary font-medium">SIM Error (Carrier Reject)</td>
+</tr>
+<tr class="hover:bg-surface-container-low/50 transition-colors">
+<td class="px-6 py-4 text-body-md font-medium text-on-surface">+86 138 0013 8000</td>
+<td class="px-6 py-4 text-body-sm text-on-surface-variant">2023-11-24 14:20:09</td>
+<td class="px-6 py-4">
+<div class="flex items-center gap-2 text-secondary">
+<span class="material-symbols-outlined !text-lg" data-icon="check_circle">check_circle</span>
+<span class="text-label-md">Success</span>
+</div>
+</td>
+<td class="px-6 py-4 text-body-sm text-on-surface-variant italic">Delivered to handset</td>
+</tr>
+<tr class="hover:bg-surface-container-low/50 transition-colors">
+<td class="px-6 py-4 text-body-md font-medium text-on-surface">+1 (555) 902-1144</td>
+<td class="px-6 py-4 text-body-sm text-on-surface-variant">2023-11-24 14:20:05</td>
+<td class="px-6 py-4">
+<div class="flex items-center gap-2 text-tertiary">
+<span class="material-symbols-outlined !text-lg" data-icon="error">error</span>
+<span class="text-label-md">Fail</span>
+</div>
+</td>
+<td class="px-6 py-4 text-body-sm text-tertiary font-medium">Insufficient Credit</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="p-4 bg-surface-container-low flex justify-between items-center">
+<p class="text-body-sm text-on-surface-variant">Showing 4 of 1,252 entries</p>
+<div class="flex gap-1">
+<button class="p-2 border border-outline-variant rounded-lg hover:bg-white transition-colors">
+<span class="material-symbols-outlined text-sm" data-icon="chevron_left">chevron_left</span>
+</button>
+<button class="p-2 border border-outline-variant rounded-lg bg-primary text-white font-bold px-4 text-sm">1</button>
+<button class="p-2 border border-outline-variant rounded-lg hover:bg-white transition-colors px-4 text-sm">2</button>
+<button class="p-2 border border-outline-variant rounded-lg hover:bg-white transition-colors">
+<span class="material-symbols-outlined text-sm" data-icon="chevron_right">chevron_right</span>
+</button>
+</div>
+</div>
+</div>
+</div>
+</main>
+</body></html>

@@ -1,5 +1,5 @@
 """
-M100M-B2 / Y410E 4G模组 短信猫 RESTful API 服务 v2.0
+M100M-B2 / Y410E 4G模组 短信猫 RESTful API 服务 v2.1
 =====================================================
 验证通过的发送方案: Text模式 + IRA字符集 + UCS-2 BigEndian编码
 
@@ -11,22 +11,30 @@ API文档: http://localhost:8000/docs (Swagger UI)
 === 接口列表 ===
 POST   /api/sms/send          发送短信（中文/英文自动识别）
 POST   /api/sms/batch         批量发送短信
-GET    /api/sms/list          获取已存储短信列表
+GET    /api/sms/list          获取已存储短信列表（带缓存）
 GET    /api/sms/read/{index}  读取指定序号的短信
 DELETE /api/sms/delete/{index} 删除指定序号短信
 DELETE /api/sms/delete/all     清空所有已读短信
-GET    /api/status            模组状态检查（SIM/网络/信号）
+GET    /api/status            模组状态检查（SIM/网络/信号，带缓存）
+GET    /api/dashboard         Dashboard合并接口（状态+消息列表，带缓存）
 GET    /                    根路径信息
+
+=== 性能优化 v2.1 ===
+- 内存缓存层：20秒TTL，发送/删除操作后自动失效
+- Dashboard合并接口：一次串口连接完成所有AT指令（原需两次串行请求）
+- 预期效果：Dashboard从12-18秒降到首次6-8秒/缓存命中<100ms
 """
 
 import serial
 import time
 import threading
 import io
+import json
 import sys
 import os
 from pathlib import Path
 from binascii import unhexlify
+from datetime import datetime
 try:
     import tomllib
 except ImportError:
@@ -35,6 +43,7 @@ except ImportError:
     except ImportError:
         tomllib = None
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import Optional, List
 from enum import Enum
@@ -112,12 +121,122 @@ MAX_CHINESE_CHARS = int(config["sms"]["max_chinese_chars"])
 
 app = FastAPI(
     title="SMS Cat API",
-    description="M100M-B2 (Y410E) 4G模块 短信收发RESTful API服务 | 方案: Text+IRA+UCS2BE",
-    version="2.0.0",
+    description="M100M-B2 (Y410E) 4G模块 短信收发RESTful API服务 | 方案: Text+IRA+UCS2BE | v2.1: 内存缓存+Dashboard合并接口",
+    version="2.1.0",
+)
+
+# CORS 跨域支持（允许前端页面调用API）
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # 开发阶段允许所有来源
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # 串口锁，防止并发请求冲突
 serial_lock = threading.Lock()
+
+# ====== 内存缓存层（性能优化核心） ======
+
+_cache = {}           # { key: { 'data': ..., 'ts': float } }
+_cache_lock = threading.Lock()
+CACHE_TTL = 20        # 缓存有效期（秒）—— 发送/删除操作后自动失效
+CACHE_KEYS = {
+    'status': 'cache:status',
+    'sms_list': 'cache:sms_list',
+    'dashboard': 'cache:dashboard',
+}
+
+
+def _cache_get(key: str):
+    """获取缓存，命中返回数据，未命中返回None"""
+    with _cache_lock:
+        entry = _cache.get(key)
+        if entry is None:
+            return None
+        if time.time() - entry['ts'] > CACHE_TTL:
+            del _cache[key]
+            return None
+        return entry['data']
+
+
+def _cache_set(key: str, data):
+    """写入缓存"""
+    with _cache_lock:
+        _cache[key] = {'data': data, 'ts': time.time()}
+
+
+def _cache_invalidate(*keys):
+    """失效指定缓存（发送/删除等写操作后调用）"""
+    with _cache_lock:
+        for k in keys:
+            _cache.pop(k, None)
+
+
+def _cache_invalidate_all():
+    """失效所有缓存"""
+    with _cache_lock:
+        _cache.clear()
+
+# ====== 发送记录持久化 ======
+
+SENT_LOG_FILE = Path(__file__).parent / 'sent_log.json'
+sent_records: List[dict] = []  # 内存中的发送记录
+_sent_lock = threading.Lock()   # 发送记录专用锁
+
+
+def _load_sent_records():
+    """启动时从文件加载发送记录"""
+    global sent_records
+    if SENT_LOG_FILE.exists():
+        try:
+            with open(SENT_LOG_FILE, 'r', encoding='utf-8') as f:
+                sent_records = json.load(f)
+            print(f"[INFO] 已加载 {len(sent_records)} 条发送记录")
+        except Exception as e:
+            print(f"[WARN] 发送记录加载失败: {e}")
+            sent_records = []
+
+
+def _save_sent_records():
+    """将发送记录写入文件"""
+    try:
+        with open(SENT_LOG_FILE, 'w', encoding='utf-8') as f:
+            json.dump(sent_records, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"[ERROR] 发送记录保存失败: {e}")
+
+
+def _add_sent_record(phone: str, content: str, result: dict):
+    """新增一条发送记录"""
+    try:
+        now = datetime.now()
+        with _sent_lock:
+            record = {
+                "id": len(sent_records) + 1,
+                "phone": phone,
+                "content": content,
+                "direction": "sent",
+                "status": "STO SENT",
+                "sender": phone,           # 兼容消息列表字段
+                "time": now.strftime("%y/%m/%d,%H:%M:%S+32"),  # 中国时区 UTC+8 (320min/60=5.33, 用+32近似)
+                "timestamp": now.isoformat(),
+                "cmgs_response": result.get('cmgs_response', ''),
+                "has_chinese": result.get('has_chinese', False),
+                "encoded_bytes": result.get('encoded_bytes', 0),
+            }
+            sent_records.append(record)
+            _save_sent_records()
+            print(f"[INFO] 发送记录已保存: #{record['id']} → {phone}")
+            return record
+    except Exception as e:
+        print(f"[ERROR] 发送记录保存失败（不影响发送结果）: {e}")
+        return None
+
+
+# 启动时加载发送记录
+_load_sent_records()
 
 
 # ====== 数据模型 ======
@@ -340,38 +459,27 @@ def do_send_sms(phone: str, content: str) -> dict:
 
 def do_list_sms(status_filter: str = "ALL") -> List[dict]:
     """
-    读取短信列表
+    读取短信列表（带缓存）。
+    内部调用 _do_list_cmds(ser) 执行实际AT指令。
     status_filter: ALL / REC UNREAD / REC READ / STO UNSENT / STO SENT
     """
-    messages = []
+    # 仅对 ALL 查询做缓存（其他过滤条件不缓存，使用场景少）
+    cache_key = CACHE_KEYS['sms_list']
+    if status_filter.upper() == "ALL":
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached.get('messages', [])
+
     with SerialManager() as ser:
         send_at(ser, 'AT')
         send_at(ser, 'AT+CMGF=1', 0.5)
         send_at(ser, 'AT+CSCS="IRA"', 0.5)
-        resp = send_at(ser, f'AT+CMGL="{status_filter}"', 3)
+        messages = _do_list_cmds(ser, status_filter)
 
-        lines = [l.strip() for l in resp.split('\n') if l.strip()]
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            if line.startswith('+CMGL'):
-                info = parse_cmgl_line(line)
-                raw_content = ''
-                # 下一行是内容
-                if i + 1 < len(lines):
-                    next_line = lines[i + 1]
-                    if not next_line.startswith('+') and next_line != 'OK':
-                        raw_content = next_line
-                        i += 1
-                decoded = decode_sms_content(raw_content) if raw_content else ''
-                messages.append({
-                    'index': info['index'],
-                    'sender': info['sender'],
-                    'time': info['time'],
-                    'status': info['status'],
-                    'content': decoded,
-                })
-            i += 1
+    # 缓存 ALL 查询结果
+    if status_filter.upper() == "ALL":
+        _cache_set(cache_key, {'count': len(messages), 'messages': messages})
+
     return messages
 
 
@@ -430,8 +538,13 @@ def do_delete_all_read() -> dict:
         return {'ok': 'OK' in resp, 'response': resp}
 
 
-def do_get_status() -> dict:
-    """获取模组完整状态"""
+# ====== 内部核心函数（可复用串口连接） ======
+
+def _do_status_cmds(ser) -> dict:
+    """
+    在已打开的串口上执行所有状态查询AT指令。
+    被 do_get_status() 和 do_dashboard() 共享调用，避免代码重复。
+    """
     status = {
         'module_connected': False,
         'sim_ready': False,
@@ -442,58 +555,110 @@ def do_get_status() -> dict:
         'sms_count': 0,
         'storage_total': 10,
     }
+
+    resp = send_at(ser, 'AT', 1)
+    status['module_connected'] = 'OK' in resp
+    if not status['module_connected']:
+        return status
+
+    resp = send_at(ser, 'AT+CPIN?', 2)
+    status['sim_ready'] = 'READY' in resp
+
+    if status['sim_ready']:
+        resp = send_at(ser, 'AT+CIMI', 2)
+        if 'ERROR' not in resp:
+            for line in resp.split('\n'):
+                line = line.strip()
+                if line.isdigit() and len(line) > 5:
+                    status['imsi'] = line
+                    break
+
+        resp = send_at(ser, 'AT+COPS?', 2)
+        for line in resp.split('\n'):
+            if 'COPS:' in line:
+                parts = line.split(',')
+                if len(parts) >= 3:
+                    op = parts[2].strip().strip('"')
+                    status['operator'] = op
+                break
+
+        resp = send_at(ser, 'AT+CSQ', 1)
+        for line in resp.split('\n'):
+            if 'CSQ:' in line:
+                rssi = line.split(':')[1].split(',')[0].strip()
+                status['signal'] = int(rssi)
+                break
+
+        resp = send_at(ser, 'AT+CREG?', 1)
+        reg_val = '0'
+        for line in resp.split('\n'):
+            if 'CREG:' in line:
+                parts = line.split(',')
+                reg_val = parts[-1].strip().rstrip('\r\n').strip() if len(parts) > 1 else '0'
+                break
+        status['network_registered'] = reg_val in ('1', '5')
+
+    return status
+
+
+def _do_list_cmds(ser, status_filter: str = "ALL") -> List[dict]:
+    """
+    在已打开的串口上执行 CMGL 读取短信列表。
+    被 do_list_sms() 和 do_dashboard() 共享调用，避免代码重复。
+    注意：调用前需保证 ser 已设置好 Text模式和字符集（CMGF=1, CSCS="IRA"）。
+    """
+    messages = []
+    resp = send_at(ser, f'AT+CMGL="{status_filter}"', 3)
+
+    lines = [l.strip() for l in resp.split('\n') if l.strip()]
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.startswith('+CMGL'):
+            info = parse_cmgl_line(line)
+            raw_content = ''
+            if i + 1 < len(lines):
+                next_line = lines[i + 1]
+                if not next_line.startswith('+') and next_line != 'OK':
+                    raw_content = next_line
+                    i += 1
+            decoded = decode_sms_content(raw_content) if raw_content else ''
+            messages.append({
+                'index': info['index'],
+                'sender': info['sender'],
+                'time': info['time'],
+                'status': info['status'],
+                'content': decoded,
+            })
+        i += 1
+
+    return messages
+
+
+def do_get_status() -> dict:
+    """
+    获取模组完整状态（带缓存）。
+    内部调用 _do_status_cmds(ser) 执行实际AT指令。
+    """
+    # 先查缓存
+    cached = _cache_get(CACHE_KEYS['status'])
+    if cached is not None:
+        return cached
+
     try:
         with SerialManager() as ser:
-            resp = send_at(ser, 'AT', 1)
-            status['module_connected'] = 'OK' in resp
+            status = _do_status_cmds(ser)
 
             if not status['module_connected']:
+                _cache_set(CACHE_KEYS['status'], status)
                 return status
 
-            resp = send_at(ser, 'AT+CPIN?', 2)
-            status['sim_ready'] = 'READY' in resp
-
-            if status['sim_ready']:
-                resp = send_at(ser, 'AT+CIMI', 2)
-                if 'ERROR' not in resp:
-                    for line in resp.split('\n'):
-                        line = line.strip()
-                        if line.isdigit() and len(line) > 5:
-                            status['imsi'] = line
-                            break
-
-                resp = send_at(ser, 'AT+COPS?', 2)
-                for line in resp.split('\n'):
-                    if 'COPS:' in line:
-                        parts = line.split(',')
-                        if len(parts) >= 3:
-                            op = parts[2].strip().strip('"')
-                            status['operator'] = op
-                        break
-
-                resp = send_at(ser, 'AT+CSQ', 1)
-                for line in resp.split('\n'):
-                    if 'CSQ:' in line:
-                        rssi = line.split(':')[1].split(',')[0].strip()
-                        status['signal'] = int(rssi)
-                        break
-
-                resp = send_at(ser, 'AT+CREG?', 1)
-                reg_val = '0'
-                for line in resp.split('\n'):
-                    if 'CREG:' in line:
-                        parts = line.split(',')
-                        reg_val = parts[-1].strip().rstrip('\r\n').strip() if len(parts) > 1 else '0'
-                        break
-                status['network_registered'] = reg_val in ('1', '5')
-
-            # 短信数量
+            # 短信数量和存储容量（额外AT指令，仅status需要）
             send_at(ser, 'AT+CMGF=1', 0.5)
             resp = send_at(ser, 'AT+CMGL="ALL"', 2)
             count = sum(1 for l in resp.split('\n') if l.strip().startswith('+CMGL'))
             status['sms_count'] = count
 
-            # 存储容量
             resp = send_at(ser, 'AT+CPMS?', 1)
             for line in resp.split('\n'):
                 if 'CPMS:' in line:
@@ -505,10 +670,106 @@ def do_get_status() -> dict:
                         except ValueError:
                             pass
                     break
+    except Exception as e:
+        status = {
+            'module_connected': False,
+            'sim_ready': False,
+            'imsi': None,
+            'operator': None,
+            'signal': None,
+            'network_registered': False,
+            'sms_count': 0,
+            'storage_total': 10,
+            'error': str(e),
+        }
+
+    _cache_set(CACHE_KEYS['status'], status)
+    return status
+
+
+def do_dashboard() -> dict:
+    """
+    合并接口：一次串口连接内完成 状态查询 + 短信列表读取。
+    复用 _do_status_cmds() 和 _do_list_cmds() 消除代码重复。
+    """
+    # 先查缓存
+    cached = _cache_get(CACHE_KEYS['dashboard'])
+    if cached is not None:
+        return cached
+
+    result = {
+        'status': {
+            'module_connected': False,
+            'sim_ready': False,
+            'imsi': None,
+            'operator': None,
+            'signal': None,
+            'network_registered': False,
+            'sms_count': 0,
+            'storage_total': 10,
+        },
+        'messages': [],
+        'sent_count': 0,
+        'received_count': 0,
+    }
+
+    try:
+        with SerialManager() as ser:
+            # ====== 第一阶段：状态查询（复用内部函数） ======
+            st = result['status'] = _do_status_cmds(ser)
+
+            if not st['module_connected']:
+                _cache_set(CACHE_KEYS['dashboard'], result)
+                _cache_set(CACHE_KEYS['status'], st)
+                return result
+
+            # ====== 第二阶段：短信列表（复用内部函数，同一串口连接） ======
+            send_at(ser, 'AT+CMGF=1', 0.5)
+            send_at(ser, 'AT+CSCS="IRA"', 0.5)
+            sim_messages = _do_list_cmds(ser, "ALL")
+            st['sms_count'] = len(sim_messages)
+
+            # 存储容量（status需要的额外字段）
+            resp = send_at(ser, 'AT+CPMS?', 1)
+            for line in resp.split('\n'):
+                if 'CPMS:' in line:
+                    parts = line.split(',')
+                    if len(parts) >= 3:
+                        total = parts[1].strip()
+                        try:
+                            st['storage_total'] = int(total)
+                        except ValueError:
+                            pass
+                    break
+
+            # ====== 第三阶段：合并发送记录 + 添加方向标记 ======
+            merged = [
+                {**m, 'direction': 'received', 'timestamp': m.get('time', '')}
+                for m in sim_messages
+            ]
+            with _sent_lock:
+                for r in sent_records[:]:
+                    merged.append(dict(r))
+
+            # 按时间倒序
+            merged.sort(key=lambda m: m.get('timestamp', '') or m.get('time', ''), reverse=True)
+
+            result['messages'] = merged
+            result['received_count'] = len(sim_messages)
+            result['sent_count'] = len([m for m in merged if m.get('direction') == 'sent'])
 
     except Exception as e:
-        status['error'] = str(e)
-    return status
+        result['error'] = str(e)
+
+    # 同时缓存 dashboard、status、sms list 三份（数据一致）
+    _cache_set(CACHE_KEYS['dashboard'], result)
+    _cache_set(CACHE_KEYS['status'], result['status'])
+    _cache_set(CACHE_KEYS['sms_list'], {
+        'count': len(result['messages']),
+        'messages': result['messages'],
+    })
+
+    return result
 
 
 # ====== API 接口 ======
@@ -516,17 +777,19 @@ def do_get_status() -> dict:
 @app.get("/", tags=["Root"])
 async def root():
     return {
-        "service": "SMS Cat API v2.0",
+        "service": "SMS Cat API v2.1",
         "module": "M100M-B2 (Y410E)",
         "send_method": "Text Mode + IRA + UCS-2 BigEndian",
+        "version_info": "v2.1: 内存缓存+Dashboard合并接口（性能优化）",
         "endpoints": {
             "send": "POST /api/sms/send",
             "batch": "POST /api/sms/batch",
-            "list": "GET  /api/sms/list",
+            "list": "GET  /api/sms/list (cached)",
             "read": "GET  /api/sms/read/{index}",
             "delete_one": "DELETE /api/sms/delete/{index}",
             "delete_all": "DELETE /api/sms/delete/all",
-            "status": "GET  /api/status",
+            "status": "GET  /api/status (cached)",
+            "dashboard": "GET  /api/dashboard (cached, merged)",
             "docs": "/docs",
         },
     }
@@ -550,6 +813,10 @@ async def api_send_sms(req: SmsRequest):
         result = do_send_sms(req.Mobile, req.Content)
 
     if result['sent']:
+        # 保存发送记录到本地日志
+        _add_sent_record(req.Mobile, req.Content, result)
+        # 失效所有缓存（新增了发送记录，状态/列表都变了）
+        _cache_invalidate_all()
         return ApiResponse(
             status=ResponseStatus.SUCCESS,
             message="短信发送成功",
@@ -599,9 +866,14 @@ async def api_send_batch(batch_req: BatchRequest):
             })
             if result['sent']:
                 ok += 1
+                _add_sent_record(req.Mobile, req.Content, result)  # 记录每条成功的发送
             else:
                 fail += 1
             time.sleep(1)
+
+    # 批量发送后失效缓存（如果有任何一条成功）
+    if ok > 0:
+        _cache_invalidate_all()
 
     return ApiResponse(
         status=ResponseStatus.SUCCESS,
@@ -612,21 +884,69 @@ async def api_send_batch(batch_req: BatchRequest):
 
 @app.get("/api/sms/list", response_model=ApiResponse, tags=["SMS Receive"])
 async def api_list_sms(status: str = "ALL"):
-    """## 获取已存储短信列表
+    """## 获取短信列表（合并SIM卡接收记录 + 本地发送记录）【带20秒内存缓存】
 
-    **status参数:** ALL / REC UNREAD / REC READ / STO UNSENT / STO SENT
+    **status参数:** ALL / REC UNREAD / REC READ / STO UNSENT / STO SENT / SENT
+    - ALL: 返回全部（接收+发送）
+    - SENT: 仅返回本地发送记录
+    - 其他值: 仅从SIM卡读取对应状态的短信
     """
-    valid_statuses = ["ALL", "REC UNREAD", "REC READ", "STO UNSENT", "STO SENT"]
+    valid_statuses = ["ALL", "REC UNREAD", "REC READ", "STO UNSENT", "STO SENT", "SENT"]
     if status.upper() not in valid_statuses:
         raise HTTPException(400, f"无效的status参数，可选值: {valid_statuses}")
 
-    with serial_lock:
-        messages = do_list_sms(status.upper())
+    # 合并结果
+    merged_messages = []
+    sim_messages = []
+    need_serial = True
+
+    # 先查缓存（在锁外，避免被其他慢请求阻塞）
+    if status.upper() in ("ALL", "SENT"):
+        cached = _cache_get(CACHE_KEYS['sms_list'])
+        if cached is not None:
+            sim_messages = [dict(m) for m in cached.get('messages', []) if m.get('direction') != 'sent']
+            need_serial = False
+
+    # 1. 从SIM卡读取（除非只查发送记录 或 缓存已命中）
+    if status.upper() != "SENT" and need_serial:
+        with serial_lock:
+            sim_messages = do_list_sms("ALL" if status.upper() in ("ALL", "SENT") else status.upper())
+        # 给SIM消息加上 direction 标记
+        for m in sim_messages:
+            m['direction'] = 'received'
+            m['timestamp'] = m.get('time', '')  # 兼容前端字段
+        merged_messages.extend(sim_messages)
+    elif not need_serial:
+        # 缓存命中，直接使用缓存的完整数据
+        cached = _cache_get(CACHE_KEYS['sms_list'])
+        merged_messages = [dict(m) for m in cached.get('messages', [])]
+    else:
+        for m in sim_messages:
+            m['direction'] = 'received'
+            m['timestamp'] = m.get('time', '')
+        merged_messages.extend(sim_messages)
+
+    # 2. 本地发送记录（ALL 或 SENT 时包含）—— 仅在未用缓存全量时需要合并
+    if status.upper() in ("ALL", "SENT") and need_serial:
+        with _sent_lock:
+            for r in sent_records[:]:  # 拷贝一份避免并发问题
+                merged_messages.append(dict(r))  # 浅拷贝
+
+    # 3. 如果指定了非ALL/SENT的SIM状态过滤，需要再过滤一遍
+    if status.upper() not in ("ALL", "SENT"):
+        # 已经通过 do_list_sms 的 status 参数过滤过了
+        pass
+    elif status.upper() == "SENT":
+        # 只要发送记录
+        merged_messages = [m for m in merged_messages if m.get('direction') == 'sent']
+
+    # 按时间倒序排列（最新的在前）
+    merged_messages.sort(key=lambda m: m.get('timestamp', '') or m.get('time', ''), reverse=True)
 
     return ApiResponse(
         status=ResponseStatus.SUCCESS,
-        message=f"共{len(messages)}条短信",
-        data={"count": len(messages), "messages": messages},
+        message=f"共{len(merged_messages)}条短信（接收{len(sim_messages)}条/发送{len([m for m in merged_messages if m.get('direction')=='sent'])}条）",
+        data={"count": len(merged_messages), "messages": merged_messages},
     )
 
 
@@ -653,6 +973,7 @@ async def api_delete_sms(index: int):
         ok = do_delete_sms(index)
 
     if ok:
+        _cache_invalidate_all()
         return ApiResponse(status=ResponseStatus.SUCCESS, message=f"已删除第{index}条短信", data=None)
     else:
         raise HTTPException(500, detail=f"删除第{index}条短信失败")
@@ -665,6 +986,7 @@ async def api_delete_all_sms():
         result = do_delete_all_read()
 
     if result['ok']:
+        _cache_invalidate_all()
         return ApiResponse(status=ResponseStatus.SUCCESS, message="已清空所有已读短信", data=None)
     else:
         raise HTTPException(500, detail=f"清空失败: {result.get('response')}")
@@ -672,7 +994,15 @@ async def api_delete_all_sms():
 
 @app.get("/api/status", response_model=ApiResponse, tags=["System"])
 async def api_status():
-    """## 查看模组和SIM卡完整状态（信号、运营商、网络注册、短信数量等）"""
+    """## 查看模组和SIM卡完整状态（信号、运营商、网络注册、短信数量等）【带20秒内存缓存】"""
+    # 先查缓存（锁外，避免被慢请求阻塞）
+    cached = _cache_get(CACHE_KEYS['status'])
+    if cached is not None:
+        return ApiResponse(
+            status=ResponseStatus.SUCCESS if cached.get('module_connected') else ResponseStatus.FAILED,
+            message="模组状态正常" if cached.get('module_connected') else "模组无响应",
+            data=cached,
+        )
     with serial_lock:
         status = do_get_status()
 
@@ -680,6 +1010,33 @@ async def api_status():
         status=ResponseStatus.SUCCESS if status.get('module_connected') else ResponseStatus.FAILED,
         message="模组状态正常" if status.get('module_connected') else "模组无响应",
         data=status,
+    )
+
+
+@app.get("/api/dashboard", response_model=ApiResponse, tags=["System"])
+async def api_dashboard():
+    """## Dashboard合并接口（一次串口连接获取 状态+短信列表，带20秒内存缓存）
+
+    **性能说明：**
+    - 首次调用：一次串口连接完成所有AT指令（约6-8秒）
+    - 20秒内再次调用：直接返回缓存（<1ms）
+    - 发送/删除短信后自动失效缓存
+    """
+    # 先查缓存（锁外，避免被慢请求阻塞）
+    cached = _cache_get(CACHE_KEYS['dashboard'])
+    if cached is not None:
+        return ApiResponse(
+            status=ResponseStatus.SUCCESS if cached.get('status', {}).get('module_connected') else ResponseStatus.FAILED,
+            message="Dashboard数据获取成功" if cached.get('status', {}).get('module_connected') else "模组无响应",
+            data=cached,
+        )
+    with serial_lock:
+        data = do_dashboard()
+
+    return ApiResponse(
+        status=ResponseStatus.SUCCESS if data.get('status', {}).get('module_connected') else ResponseStatus.FAILED,
+        message="Dashboard数据获取成功" if data.get('status', {}).get('module_connected') else "模组无响应",
+        data=data,
     )
 
 

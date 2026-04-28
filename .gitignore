@@ -1,10 +1,15 @@
 # Python
 __pycache__/
-*.py[cod]
-*.so
-.Python
-env/
-venv/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# 环境变量 / 敏感信息
+.env
+.env.local
+sent_log.json
 
 # IDE
 .vscode/
@@ -15,9 +20,15 @@ venv/
 # OS
 .DS_Store
 Thumbs.db
+Desktop.ini
 
-# Logs
+# 临时文件
+*.tmp
+*.bak
 *.log
 
-# Environment
-.env
+# 前端构建产物（如有）
+node_modules/
+
+# Playwright 测试截图
+.playwright-cli/
